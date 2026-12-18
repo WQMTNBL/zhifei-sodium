@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>扩散模型训练监控</title>
+<style>
+  :root{
+    --bg:#f5f6f8; --card:#ffffff; --line:#e5e7eb; --text:#111827; --muted:#6b7280;
+    --accent:#2563eb; --ok:#16a34a; --err:#dc2626; --wait:#d97706;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:"Segoe UI","Microsoft YaHei",system-ui,-apple-system,sans-serif;font-size:14px}
+  header{display:flex;align-items:center;justify-content:space-between;gap:12px;
+    padding:14px 20px;background:var(--card);border-bottom:1px solid var(--line)}
+  .title{display:flex;align-items:center;gap:10px;min-width:0}
+  .title h1{font-size:17px;margin:0;font-weight:650;white-space:nowrap}
+  .runname{color:var(--muted);font-family:Consolas,monospace;font-size:13px;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .badge{padding:4px 12px;border-radius:999px;font-size:13px;font-weight:600;white-space:nowrap;
+    background:#f3f4f6;color:var(--muted)}
+  .badge.running{background:#dcfce7;color:var(--ok)}
+  .badge.done{background:#dbeafe;color:var(--accent)}
+  .badge.crashed,.badge.offline{background:#fee2e2;color:var(--err)}
+  .badge.wait{background:#fef3c7;color:var(--wait)}
+  main{max-width:1280px;margin:0 auto;padding:16px 20px 32px}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+  .card .k{color:var(--muted);font-size:12px;margin-bottom:4px}
+  .card .v{font-size:22px;font-weight:650;font-variant-numeric:tabular-nums}
+  .card .v .sub{font-size:13px;color:var(--muted);font-weight:400}
+  .card .note{font-size:12px;color:var(--muted);margin-top:2px;font-variant-numeric:tabular-nums}
+  .progress{height:10px;background:#e5e7eb;border-radius:999px;margin:14px 2px 16px;overflow:hidden}
+  .progress>div{height:100%;width:0;background:linear-gradient(90deg,#3b82f6,#2563eb);
+    border-radius:999px;transition:width .6s ease}
+  .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px;margin-bottom:14px}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px 14px}
+  .panel h2{font-size:14px;margin:0 0 10px;font-weight:650;color:#374151;display:flex;justify-content:space-between}
+  .cap{font-weight:400;color:var(--muted);font-family:Consolas,monospace;font-size:12px}
+  #curve{width:100%;height:210px;display:block}
+  .bigimg{display:flex;justify-content:center;align-items:center;min-height:120px}
+  #big{max-width:100%;max-height:560px;border-radius:8px;border:1px solid var(--line);
+    image-rendering:auto;background:#fafafa}
+  .thumbs{display:flex;gap:10px;overflow-x:auto;padding-bottom:4px}
+  .thumb{flex:0 0 auto;cursor:pointer;text-align:center}
+  .thumb img{width:104px;display:block;border-radius:6px;border:2px solid transparent;
+    filter:brightness(.97)}
+  .thumb.sel img{border-color:var(--accent)}
+  .tcap{font-size:11px;color:var(--muted);margin-top:3px;font-variant-numeric:tabular-nums}
+  pre#log{margin:0;font-family:Consolas,monospace;font-size:12px;line-height:1.55;color:#374151;
+    white-space:pre-wrap;word-break:break-all;max-height:180px;overflow:auto}
+  .empty{color:var(--muted);font-size:13px;padding:8px 0}
+  section.panel{margin-bottom:14px}
+</style>
+</head>
+<body>
+<header>
+  <div class="title">
+    <h1>扩散模型训练监控</h1>
+    <span class="runname" id="runname"></span>
+  </div>
+  <div class="badge wait" id="badge">连接中…</div>
+</header>
+<main>
+  <section class="cards">
+    <div class="card"><div class="k">训练步数</div>
+      <div class="v"><span id="step">-</span><span class="sub"> / <span id="total">-</span></span></div>
+      <div class="note" id="pct">0%</div></div>
+    <div class="card"><div class="k">当前 loss</div><div class="v" id="loss">-</div>
+      <div class="note">每 50 步取一次平均</div></div>
+    <div class="card"><div class="k">速度</div>
+      <div class="v"><span id="ms">-</span><span class="sub"> ms/步</span></div>
+      <div class="note" id="elapsed">已用 -</div></div>
+    <div class="card"><div class="k">预计剩余</div><div class="v" id="eta">-</div>
+      <div class="note" id="restarts"></div></div>
+  </section>
+  <div class="progress"><div id="bar"></div></div>
+
+  <section class="grid2">
+    <div class="panel"><h2>loss 曲线 <span class="cap">越低越好，稳定下降说明在学</span></h2>
+      <canvas id="curve"></canvas></div>
+    <div class="panel"><h2>最新采样图 <span class="cap" id="imgcap"></span></h2>
+      <div class="bigimg"><span class="empty" id="noimg">还没有采样图，训练到第一个采样点后自动出现</span>
+        <img id="big" alt="" style="display:none"></div>
+    </div>
+  </section>
+
+  <section class="panel"><h2>历史采样</h2><div class="thumbs" id="thumbs"></div></section>
+  <section class="panel"><h2>日志尾部</h2><pre id="log"></pre></section>
+</main>
+
+<script>
+(function(){
+  const $ = id => document.getElementById(id);
+  const badgeMap = {
+    running:['训练中','running'], done:['已完成','done'], crashed:['训练已停止','crashed'],
+    starting:['启动中…','wait'], offline:['服务未连接','offline']
+  };
+  let selected = null, lastLatest = null;
+
+  function fmtSec(s){
+    s = Math.max(0, Math.round(s));
+    const h = Math.floor(s/3600), m = Math.floor(s%3600/60), x = s%60;
+    const mm = String(m).padStart(2,'0'), xx = String(x).padStart(2,'0');
+    return h ? (h + ':' + mm + ':' + xx) : (mm + ':' + xx);
+  }
+  function setBadge(key){
+    const a = badgeMap[key] || [key,'wait'];
+    const el = $('badge'); el.textContent = a[0]; el.className = 'badge ' + a[1];
+  }
+
+  function drawCurve(points){
+    const cv = $('curve');
+    const dpr = window.devicePixelRatio || 1;
+    const W = cv.clientWidth || 520, H = cv.clientHeight || 210;
+    cv.width = Math.round(W*dpr); cv.height = Math.round(H*dpr);
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    ctx.clearRect(0,0,W,H);
+    const pad = {l:46, r:14, t:12, b:24};
+    if (!points || !points.length){
+      ctx.fillStyle = '#9ca3af'; ctx.font = '13px sans-serif';
+      ctx.fillText('等待第一组日志（每 50 步记录一次）', pad.l, H/2);
+      return;
+    }
+    const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+    const x0 = 0, x1 = Math.max(xs[xs.length-1], 50);
+    let y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
+    const sp = (y1 - y0) || 0.01; y0 -= sp*0.15; y1 += sp*0.15;
+    const X = x => pad.l + (x - x0)/(x1 - x0)*(W - pad.l - pad.r);
+    const Y = y => pad.t + (1 - (y - y0)/(y1 - y0))*(H - pad.t - pad.b);
+
+    ctx.strokeStyle = '#eef0f3'; ctx.lineWidth = 1;
+    for (let i=0;i<=3;i++){
+      const y = pad.t + (H - pad.t - pad.b)*i/3;
+      ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(W - pad.r, y); ctx.stroke();
+    }
+    ctx.fillStyle = '#9ca3af'; ctx.font = '11px sans-serif'; ctx.textAlign = 'right';
+    for (let i=0;i<=3;i++){
+      const v = y1 - (y1 - y0)*i/3;
+      ctx.fillText(v.toFixed(3), pad.l - 6, pad.t + (H - pad.t - pad.b)*i/3 + 4);
+    }
+    ctx.textAlign = 'center';
+    ctx.fillText('0', pad.l, H - 6);
+    ctx.fillText('step ' + Math.round(x1), W - pad.r - 24, H - 6);
+
+    ctx.beginPath(); ctx.moveTo(X(xs[0]), H - pad.b);
+    points.forEach(p => ctx.lineTo(X(p[0]), Y(p[1])));
+    ctx.lineTo(X(xs[xs.length-1]), H - pad.b); ctx.closePath();
+    ctx.fillStyle = 'rgba(37,99,235,0.08)'; ctx.fill();
+
+    ctx.beginPath();
+    points.forEach((p,i) => { const x = X(p[0]), y = Y(p[1]); i ? ctx.lineTo(x,y) : ctx.moveTo(x,y); });
+    ctx.strokeStyle = '#2563eb'; ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.stroke();
+
+    const lp = points[points.length-1];
+    ctx.beginPath(); ctx.arc(X(lp[0]), Y(lp[1]), 3.5, 0, Math.PI*2);
+    ctx.fillStyle = '#2563eb'; ctx.fill();
+  }
+
+  function markSel(name){
+    document.querySelectorAll('.thumb').forEach(t =>
+      t.classList.toggle('sel', t.dataset.name === name));
+  }
+
+  function render(s){
+    $('runname').textContent = s.name;
+    setBadge(s.status);
+    $('step').textContent = s.step;
+    $('total').textContent = s.total || '?';
+    const pct = s.total ? (100*s.step/s.total) : 0;
+    $('bar').style.width = pct.toFixed(1) + '%';
+    $('pct').textContent = pct.toFixed(1) + '%';
+    $('loss').textContent = (s.loss == null) ? '-' : Number(s.loss).toFixed(4);
+    $('ms').textContent = (s.ms == null) ? '-' : Number(s.ms).toFixed(1);
+    $('elapsed').textContent = '已用 ' + fmtSec(s.elapsed || 0);
+    $('eta').textContent = (s.status === 'done') ? '已完成' : ((s.eta == null) ? '-' : fmtSec(s.eta));
+    $('restarts').textContent = s.restarts ? ('已自动重启 ' + s.restarts + ' 次') : '';
+    drawCurve(s.points);
+
+    const imgs = s.images || [];
+    if (imgs.length){
+      const latest = imgs[imgs.length-1];
+      if (latest.name !== lastLatest){ lastLatest = latest.name; selected = null; }
+      const cur = selected || latest;
+      const big = $('big');
+      big.style.display = 'block';
+      $('noimg').style.display = 'none';
+      if (big.dataset.name !== cur.name){ big.dataset.name = cur.name; big.src = cur.url; }
+      $('imgcap').textContent = 'step ' + cur.step + ' · 每行一个类别';
+
+      const box = $('thumbs');
+      const sig = imgs.map(i => i.name).join(',');
+      if (box.dataset.sig !== sig){
+        box.dataset.sig = sig;
+        box.innerHTML = '';
+        imgs.forEach(it => {
+          const w = document.createElement('div'); w.className = 'thumb'; w.dataset.name = it.name;
+          const im = document.createElement('img'); im.src = it.url; im.alt = 'step ' + it.step;
+          im.onclick = () => {
+            selected = it;
+            big.dataset.name = ''; big.src = it.url;
+            $('imgcap').textContent = 'step ' + it.step + ' · 每行一个类别';
+            markSel(it.name);
+          };
+          const c = document.createElement('div'); c.className = 'tcap'; c.textContent = 'step ' + it.step;
+          w.appendChild(im); w.appendChild(c);
+          box.appendChild(w);
+        });
+      }
+      markSel(cur.name);
+    } else {
+      $('noimg').style.display = 'inline';
+      $('big').style.display = 'none';
+      $('imgcap').textContent = '';
+    }
+    $('log').textContent = (s.log || []).join('\n');
+  }
+
+  async function tick(){
+    try{
+      const res = await fetch('/api/status', {cache:'no-store'});
+      if (!res.ok) throw new Error('http ' + res.status);
+      render(await res.json());
+    }catch(e){
+      setBadge('offline');
+    }
+  }
+  tick();
+  setInterval(tick, 1500);
+})();
+</script>
+</body>
+</html>
