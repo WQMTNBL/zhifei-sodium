@@ -63,7 +63,7 @@ ddpm/
 
 ## Weights
 
-- GitHub Releases: `cifar_v1.pt` (462 MB) and `mnist_v1.pt` (117 MB)
+- GitHub Release: [zhifei-sodium-v1.0.zip](https://github.com/WQMTNBL/zhifei-sodium/releases/download/v1.0/zhifei-sodium-v1.0.zip) (534 MB, code + weights + samples)
 - ModelScope: https://www.modelscope.cn/models/wqmtnbl/zhifei-sodium
 
 ## License
